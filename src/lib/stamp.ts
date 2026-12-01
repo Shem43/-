@@ -50,11 +50,22 @@ export function createStamp(id: number, page: number): Stamp {
   return { id, page, centerX: 0.72, centerY: 0.8, width: 0.24, rotation: 0, opacity: 1 };
 }
 
-export function exportFileName(pdfName: string, page: number, pageCount: number): string {
+export type SaveFormat = "pdf" | "jpeg";
+
+function baseName(pdfName: string): string {
   const base = pdfName.replace(/\.pdf$/iu, "");
-  const safeBase = base === "" ? "zayavka" : base;
+  return base === "" ? "заявка" : base;
+}
+
+// Name of a page saved as a JPEG picture.
+export function jpegFileName(pdfName: string, page: number, pageCount: number): string {
   if (pageCount > 1) {
-    return `${safeBase}-str-${String(page)}.png`;
+    return `${baseName(pdfName)}-стр-${String(page)}.jpg`;
   }
-  return `${safeBase}.png`;
+  return `${baseName(pdfName)}.jpg`;
+}
+
+// The stamped PDF never takes the original name, so it cannot overwrite the upload.
+export function stampedPdfFileName(pdfName: string): string {
+  return `${baseName(pdfName)}-с-печатью.pdf`;
 }

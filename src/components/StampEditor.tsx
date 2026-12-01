@@ -6,20 +6,32 @@ import {
   ChevronRight,
   Download,
   FileUp,
-  Plus,
   Stamp as StampIcon,
   Trash2,
 } from "lucide-react";
 import { PlacedStamp } from "@/components/PlacedStamp";
 import { Button } from "@/components/ui/button";
 import { openPdf, renderPdfPage } from "@/lib/pdf-render";
-import { createStamp, exportFileName, stampBoxOnPage } from "@/lib/stamp";
-import type { Stamp } from "@/lib/stamp";
+import { buildPdfFromImages } from "@/lib/pdf-export";
+import type { PageImage } from "@/lib/pdf-export";
+import { createStamp, jpegFileName, stampBoxOnPage, stampedPdfFileName } from "@/lib/stamp";
+import type { SaveFormat, Stamp } from "@/lib/stamp";
 
 interface StampImage {
   element: HTMLImageElement;
   url: string;
   name: string;
+}
+
+const SAVE_FORMATS: Array<{ value: SaveFormat; label: string }> = [
+  { value: "pdf", label: "PDF" },
+  { value: "jpeg", label: "JPEG" },
+];
+
+interface ComposedPage {
+  blob: Blob;
+  width: number;
+  height: number;
 }
 
 interface LoadedPdf {
@@ -48,15 +60,21 @@ function loadImage(url: string): Promise<HTMLImageElement> {
   });
 }
 
-function canvasToPng(canvas: HTMLCanvasElement): Promise<Blob> {
+const JPEG_QUALITY = 0.92;
+
+function canvasToJpeg(canvas: HTMLCanvasElement): Promise<Blob> {
   return new Promise((resolve, reject) => {
-    canvas.toBlob((blob) => {
-      if (blob === null) {
-        reject(new Error("could not create PNG"));
-        return;
-      }
-      resolve(blob);
-    }, "image/png");
+    canvas.toBlob(
+      (blob) => {
+        if (blob === null) {
+          reject(new Error("could not create JPEG"));
+          return;
+        }
+        resolve(blob);
+      },
+      "image/jpeg",
+      JPEG_QUALITY,
+    );
   });
 }
 
@@ -155,6 +173,7 @@ export function StampEditor(): ReactElement {
   const [busy, setBusy] = useState(false);
   const [dragOver, setDragOver] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [format, setFormat] = useState<SaveFormat>("pdf");
 
   const pdfInput = useRef<HTMLInputElement>(null);
   const stampInput = useRef<HTMLInputElement>(null);
@@ -165,6 +184,7 @@ export function StampEditor(): ReactElement {
   const pdfDocument = pdf === null ? null : pdf.document;
   const pageCount = pdfDocument === null ? 0 : pdfDocument.numPages;
   const pageStamps = stamps.filter((stamp) => stamp.page === page);
+  const allPages = Array.from({ length: pageCount }, (_, index) => index + 1);
   const selected = pageStamps.find((stamp) => stamp.id === selectedId) ?? null;
 
   useEffect(() => {
@@ -200,7 +220,10 @@ export function StampEditor(): ReactElement {
   }, [pdfDocument, page]);
 
   function addStamp(targetPage: number): void {
-    const stamp = createStamp(nextId.current, targetPage);
+    // Each further stamp on a page lands a little up and to the left, so it never hides the last one.
+    const shift = (stamps.filter((item) => item.page === targetPage).length % 8) * 0.04;
+    const placed = createStamp(nextId.current, targetPage);
+    const stamp = { ...placed, centerX: placed.centerX - shift, centerY: placed.centerY - shift };
     nextId.current += 1;
     setStamps((current) => [...current, stamp]);
     setSelectedId(stamp.id);
@@ -300,9 +323,9 @@ export function StampEditor(): ReactElement {
     setSelectedId(null);
   }
 
-  async function composePage(source: LoadedPdf, pageNumber: number): Promise<Blob> {
+  async function composePage(source: LoadedPdf, pageNumber: number): Promise<ComposedPage> {
     const canvas = document.createElement("canvas");
-    await renderPdfPage(source.document, pageNumber, canvas);
+    const size = await renderPdfPage(source.document, pageNumber, canvas);
     const context = canvas.getContext("2d");
     if (context !== null && stampImage !== null) {
       const image = stampImage.element;
@@ -317,40 +340,58 @@ export function StampEditor(): ReactElement {
         context.restore();
       }
     }
-    return canvasToPng(canvas);
+    const blob = await canvasToJpeg(canvas);
+    return { blob, width: size.width, height: size.height };
   }
 
-  async function saveFrom(
+  // One page at a time: drawing every page at once could run a long document out of memory.
+  async function composePages(
     source: LoadedPdf,
     pageNumbers: Array<number>,
     index: number,
+    onPage: (pageNumber: number, composed: ComposedPage) => Promise<void>,
   ): Promise<void> {
     const pageNumber = pageNumbers[index];
     if (pageNumber === undefined) {
       return;
     }
-    const blob = await composePage(source, pageNumber);
-    downloadBlob(blob, exportFileName(source.name, pageNumber, pageCount));
-    // One page at a time: drawing every page at once could run a long document out of memory.
-    await saveFrom(source, pageNumbers, index + 1);
+    await onPage(pageNumber, await composePage(source, pageNumber));
+    await composePages(source, pageNumbers, index + 1, onPage);
   }
 
-  async function savePages(pageNumbers: Array<number>): Promise<void> {
+  async function saveJpeg(source: LoadedPdf, pageNumbers: Array<number>): Promise<void> {
+    await composePages(source, pageNumbers, 0, (pageNumber, composed) => {
+      downloadBlob(composed.blob, jpegFileName(source.name, pageNumber, pageCount));
+      return Promise.resolve();
+    });
+  }
+
+  async function savePdf(source: LoadedPdf): Promise<void> {
+    const images: Array<PageImage> = [];
+    await composePages(source, allPages, 0, async (_pageNumber, composed) => {
+      images.push({
+        jpeg: await composed.blob.arrayBuffer(),
+        width: composed.width,
+        height: composed.height,
+      });
+    });
+    downloadBlob(await buildPdfFromImages(images), stampedPdfFileName(source.name));
+  }
+
+  async function save(job: (source: LoadedPdf) => Promise<void>): Promise<void> {
     if (pdf === null) {
       return;
     }
     setError(null);
     setBusy(true);
     try {
-      await saveFrom(pdf, pageNumbers, 0);
+      await job(pdf);
     } catch {
-      setError("Не получилось сохранить PNG. Попробуйте ещё раз.");
+      setError("Не получилось сохранить документ. Попробуйте ещё раз.");
     } finally {
       setBusy(false);
     }
   }
-
-  const allPages = Array.from({ length: pageCount }, (_, index) => index + 1);
 
   return (
     <div className="grid gap-8 lg:grid-cols-[20rem_minmax(0,1fr)] lg:gap-10">
@@ -403,7 +444,7 @@ export function StampEditor(): ReactElement {
               stampInput.current?.click();
             }}
           >
-            <StampIcon aria-hidden="true" />
+            <FileUp aria-hidden="true" />
             {stampImage === null ? "Загрузить печать PNG" : "Заменить печать"}
           </Button>
           {stampImage === null ? (
@@ -423,17 +464,22 @@ export function StampEditor(): ReactElement {
             </div>
           )}
           {stampImage !== null && pdf !== null ? (
-            <Button
-              variant="ghost"
-              size="sm"
-              className="-ml-2"
-              onClick={() => {
-                addStamp(page);
-              }}
-            >
-              <Plus aria-hidden="true" />
-              Поставить ещё одну
-            </Button>
+            <div className="space-y-2">
+              <Button
+                className="w-full"
+                onClick={() => {
+                  addStamp(page);
+                }}
+              >
+                <StampIcon aria-hidden="true" />
+                Проставить печать
+              </Button>
+              <p className="text-sm text-muted-foreground">
+                {pageCount > 1
+                  ? `Печать появится на открытой странице (${String(page)} из ${String(pageCount)}). Можно ставить сколько угодно раз.`
+                  : "Можно ставить сколько угодно раз."}
+              </p>
+            </div>
           ) : null}
           {selected === null ? null : (
             <div className="space-y-4 rounded-lg border border-border bg-card p-4">
@@ -486,27 +532,68 @@ export function StampEditor(): ReactElement {
         </Step>
 
         <Step number="03" title="Готовый документ">
-          <Button
-            className="w-full"
-            disabled={pdf === null || busy || !pageReady}
-            onClick={() => {
-              void savePages([page]);
-            }}
-          >
-            <Download aria-hidden="true" />
-            Сохранить PNG
-          </Button>
-          {pageCount > 1 ? (
+          <fieldset>
+            <legend className="text-sm font-medium">Формат файла</legend>
+            <div className="mt-2 grid grid-cols-2 gap-2">
+              {SAVE_FORMATS.map((option) => (
+                <label
+                  key={option.value}
+                  className="cursor-pointer rounded-md border border-border bg-card px-3 py-2 text-center text-sm font-medium transition-colors has-checked:border-primary has-checked:bg-accent has-checked:text-accent-foreground has-focus-visible:ring-2 has-focus-visible:ring-ring"
+                >
+                  <input
+                    type="radio"
+                    name="save-format"
+                    value={option.value}
+                    checked={format === option.value}
+                    className="sr-only"
+                    onChange={() => {
+                      setFormat(option.value);
+                    }}
+                  />
+                  {option.label}
+                </label>
+              ))}
+            </div>
+          </fieldset>
+          {format === "pdf" ? (
+            <Button
+              className="w-full"
+              disabled={pdf === null || busy || !pageReady}
+              onClick={() => {
+                void save(savePdf);
+              }}
+            >
+              <Download aria-hidden="true" />
+              Сохранить PDF
+            </Button>
+          ) : (
+            <Button
+              className="w-full"
+              disabled={pdf === null || busy || !pageReady}
+              onClick={() => {
+                void save((source) => saveJpeg(source, [page]));
+              }}
+            >
+              <Download aria-hidden="true" />
+              {pageCount > 1 ? "Сохранить эту страницу в JPEG" : "Сохранить JPEG"}
+            </Button>
+          )}
+          {format === "jpeg" && pageCount > 1 ? (
             <Button
               variant="outline"
               className="w-full"
               disabled={busy || !pageReady}
               onClick={() => {
-                void savePages(allPages);
+                void save((source) => saveJpeg(source, allPages));
               }}
             >
               Сохранить все страницы ({String(pageCount)})
             </Button>
+          ) : null}
+          {format === "pdf" && pageCount > 1 ? (
+            <p className="text-sm text-muted-foreground">
+              Все {String(pageCount)} страницы сохранятся одним файлом.
+            </p>
           ) : null}
           {error === null ? null : (
             <p role="alert" className="text-sm text-destructive">

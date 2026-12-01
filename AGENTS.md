@@ -62,5 +62,9 @@ them unused.
   browser, so a static import breaks the server render, and the legacy build
   keeps older browsers working.
 - Stamp position and size are stored as shares of the page (0..1) in
-  `src/lib/stamp.ts`, never in screen pixels, so the saved PNG matches the
+  `src/lib/stamp.ts`, never in screen pixels, so the saved document matches the
   preview at any zoom or screen size.
+- Saved documents are flattened: every page is drawn to a canvas with its
+  stamps and exported as JPEG, and the PDF export (`src/lib/pdf-export.ts`)
+  wraps those same images. Do not stamp the original PDF's objects instead:
+  page rotation and crop boxes would make the result differ from the preview.

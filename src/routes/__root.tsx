@@ -84,13 +84,13 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
       { title: "Печать на заявку" },
       {
         name: "description",
-        content: "Поставьте печать на заявку в PDF и сохраните документ в PNG.",
+        content: "Поставьте печать на заявку в PDF и сохраните документ в PDF или JPEG.",
       },
       { name: "author", content: "Lovable" },
       { property: "og:title", content: "Печать на заявку" },
       {
         property: "og:description",
-        content: "Поставьте печать на заявку в PDF и сохраните документ в PNG.",
+        content: "Поставьте печать на заявку в PDF и сохраните документ в PDF или JPEG.",
       },
       { property: "og:type", content: "website" },
       { name: "twitter:card", content: "summary_large_image" },
