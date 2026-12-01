@@ -6,6 +6,7 @@ import {
   ChevronRight,
   Download,
   FileUp,
+  Share2,
   Stamp as StampIcon,
   Trash2,
 } from "lucide-react";
@@ -13,6 +14,7 @@ import { PlacedStamp } from "@/components/PlacedStamp";
 import { Button } from "@/components/ui/button";
 import { openPdf, renderPdfPage } from "@/lib/pdf-render";
 import { buildPdfFromImages } from "@/lib/pdf-export";
+import { shareFile } from "@/lib/share-file";
 import type { PageImage } from "@/lib/pdf-export";
 import {
   createStamp,
@@ -180,6 +182,8 @@ export function StampEditor(): ReactElement {
   const [dragOver, setDragOver] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [format, setFormat] = useState<SaveFormat>("pdf");
+  const [readyToSend, setReadyToSend] = useState<File | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
 
   const pdfInput = useRef<HTMLInputElement>(null);
   const stampInput = useRef<HTMLInputElement>(null);
@@ -225,6 +229,11 @@ export function StampEditor(): ReactElement {
       cancelled = true;
     };
   }, [pdfDocument, page]);
+
+  // A file prepared for sending is out of date as soon as the document or the format changes.
+  useEffect(() => {
+    setReadyToSend(null);
+  }, [stamps, format, page, pdfDocument, stampImage]);
 
   function addStamp(targetPage: number): void {
     // Each further stamp on a page lands a little up and to the left, so it never hides the last one.
@@ -360,14 +369,14 @@ export function StampEditor(): ReactElement {
     await composePages(source, pageNumbers, index + 1, onPage);
   }
 
-  async function saveJpeg(source: LoadedPdf, pageNumbers: Array<number>): Promise<void> {
-    await composePages(source, pageNumbers, 0, (pageNumber, composed) => {
-      downloadBlob(composed.blob, jpegFileName(source.name, pageNumber, pageCount));
-      return Promise.resolve();
+  async function makeJpegFile(source: LoadedPdf, pageNumber: number): Promise<File> {
+    const composed = await composePage(source, pageNumber);
+    return new File([composed.blob], jpegFileName(source.name, pageNumber, pageCount), {
+      type: "image/jpeg",
     });
   }
 
-  async function savePdf(source: LoadedPdf): Promise<void> {
+  async function makePdfFile(source: LoadedPdf): Promise<File> {
     const images: Array<PageImage> = [];
     await composePages(source, allPages, 0, async (_pageNumber, composed) => {
       images.push({
@@ -376,7 +385,40 @@ export function StampEditor(): ReactElement {
         height: composed.height,
       });
     });
-    downloadBlob(await buildPdfFromImages(images), stampedPdfFileName(source.name));
+    const blob = await buildPdfFromImages(images);
+    return new File([blob], stampedPdfFileName(source.name), { type: "application/pdf" });
+  }
+
+  async function saveJpeg(source: LoadedPdf, pageNumbers: Array<number>): Promise<void> {
+    await composePages(source, pageNumbers, 0, (pageNumber, composed) => {
+      downloadBlob(composed.blob, jpegFileName(source.name, pageNumber, pageCount));
+      return Promise.resolve();
+    });
+  }
+
+  async function savePdf(source: LoadedPdf): Promise<void> {
+    const file = await makePdfFile(source);
+    downloadBlob(file, file.name);
+  }
+
+  async function handOver(file: File): Promise<void> {
+    const outcome = await shareFile(file);
+    if (outcome === "needs-tap") {
+      setReadyToSend(file);
+      return;
+    }
+    setReadyToSend(null);
+    if (outcome === "unsupported") {
+      downloadBlob(file, file.name);
+      setNotice(
+        "Этот браузер не умеет передавать файлы в другие приложения. Файл сохранён на устройство — прикрепите его к письму или сообщению.",
+      );
+    }
+  }
+
+  async function sendDocument(source: LoadedPdf): Promise<void> {
+    const file = format === "pdf" ? await makePdfFile(source) : await makeJpegFile(source, page);
+    await handOver(file);
   }
 
   async function save(job: (source: LoadedPdf) => Promise<void>): Promise<void> {
@@ -384,11 +426,13 @@ export function StampEditor(): ReactElement {
       return;
     }
     setError(null);
+    setNotice(null);
+    setReadyToSend(null);
     setBusy(true);
     try {
       await job(pdf);
     } catch {
-      setError("Не получилось сохранить документ. Попробуйте ещё раз.");
+      setError("Не получилось подготовить документ. Попробуйте ещё раз.");
     } finally {
       setBusy(false);
     }
@@ -628,6 +672,42 @@ export function StampEditor(): ReactElement {
               Все {String(pageCount)} страницы сохранятся одним файлом.
             </p>
           ) : null}
+          {readyToSend === null ? (
+            <Button
+              variant="outline"
+              className="w-full"
+              disabled={pdf === null || busy || !pageReady}
+              onClick={() => {
+                void save(sendDocument);
+              }}
+            >
+              <Share2 aria-hidden="true" />
+              {format === "jpeg" && pageCount > 1 ? "Отправить эту страницу" : "Отправить"}
+            </Button>
+          ) : (
+            <Button
+              className="w-full"
+              onClick={() => {
+                void handOver(readyToSend).catch(() => {
+                  setError(
+                    "Не получилось отправить файл. Попробуйте сохранить его и прикрепить вручную.",
+                  );
+                });
+              }}
+            >
+              <Share2 aria-hidden="true" />
+              Файл готов — отправить
+            </Button>
+          )}
+          <p className="text-sm text-muted-foreground">
+            «Отправить» открывает меню «Поделиться»: почта, WhatsApp, MAX и другие приложения на
+            вашем устройстве.
+          </p>
+          {notice === null ? null : (
+            <p role="status" className="text-sm">
+              {notice}
+            </p>
+          )}
           {error === null ? null : (
             <p role="alert" className="text-sm text-destructive">
               {error}

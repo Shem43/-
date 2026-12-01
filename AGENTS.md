@@ -68,3 +68,7 @@ them unused.
   stamps and exported as JPEG, and the PDF export (`src/lib/pdf-export.ts`)
   wraps those same images. Do not stamp the original PDF's objects instead:
   page rotation and crop boxes would make the result differ from the preview.
+- Sending the finished file uses the browser's Web Share API
+  (`src/lib/share-file.ts`), falling back to a download. Do not add server-side
+  sending (email, WhatsApp, MAX): it would move the user's documents off their
+  device, against the first rule above.
