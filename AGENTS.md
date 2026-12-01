@@ -52,3 +52,15 @@ belong to this project, so change one only when the user asks for a different
 standard. Only Oxlint loads `tools/oxlint/`, `@cloudflare/oxlint-config`,
 `@oxlint/plugins` and `oxlint-tsgolint`, so keep them even when a tool reports
 them unused.
+
+## Architecture
+
+- Documents are processed entirely in the browser (no upload, no backend): the
+  user's applications and stamp images must not leave their device.
+- PDF pages are drawn with `pdfjs-dist` through `src/lib/pdf-render.ts` only,
+  using the `legacy/build` entry and a dynamic `import()`: the library needs a
+  browser, so a static import breaks the server render, and the legacy build
+  keeps older browsers working.
+- Stamp position and size are stored as shares of the page (0..1) in
+  `src/lib/stamp.ts`, never in screen pixels, so the saved PNG matches the
+  preview at any zoom or screen size.

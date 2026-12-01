@@ -1,0 +1,620 @@
+import { useEffect, useRef, useState } from "react";
+import type { ChangeEvent, DragEvent, ReactElement, ReactNode } from "react";
+import type { PDFDocumentProxy } from "pdfjs-dist/legacy/build/pdf.mjs";
+import {
+  ChevronLeft,
+  ChevronRight,
+  Download,
+  FileUp,
+  Plus,
+  Stamp as StampIcon,
+  Trash2,
+} from "lucide-react";
+import { PlacedStamp } from "@/components/PlacedStamp";
+import { Button } from "@/components/ui/button";
+import { openPdf, renderPdfPage } from "@/lib/pdf-render";
+import { createStamp, exportFileName, stampBoxOnPage } from "@/lib/stamp";
+import type { Stamp } from "@/lib/stamp";
+
+interface StampImage {
+  element: HTMLImageElement;
+  url: string;
+  name: string;
+}
+
+interface LoadedPdf {
+  document: PDFDocumentProxy;
+  name: string;
+}
+
+function loadImage(url: string): Promise<HTMLImageElement> {
+  return new Promise((resolve, reject) => {
+    const image = new Image();
+    image.addEventListener(
+      "load",
+      () => {
+        resolve(image);
+      },
+      { once: true },
+    );
+    image.addEventListener(
+      "error",
+      () => {
+        reject(new Error("image failed to load"));
+      },
+      { once: true },
+    );
+    image.src = url;
+  });
+}
+
+function canvasToPng(canvas: HTMLCanvasElement): Promise<Blob> {
+  return new Promise((resolve, reject) => {
+    canvas.toBlob((blob) => {
+      if (blob === null) {
+        reject(new Error("could not create PNG"));
+        return;
+      }
+      resolve(blob);
+    }, "image/png");
+  });
+}
+
+function downloadBlob(blob: Blob, fileName: string): void {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = fileName;
+  document.body.append(link);
+  link.click();
+  link.remove();
+  URL.revokeObjectURL(url);
+}
+
+function isPdf(file: File): boolean {
+  return file.type === "application/pdf" || file.name.toLowerCase().endsWith(".pdf");
+}
+
+function isPng(file: File): boolean {
+  return file.type === "image/png" || file.name.toLowerCase().endsWith(".png");
+}
+
+interface RangeFieldProps {
+  id: string;
+  label: string;
+  value: number;
+  min: number;
+  max: number;
+  suffix: string;
+  onChange: (value: number) => void;
+}
+
+function RangeField({
+  id,
+  label,
+  value,
+  min,
+  max,
+  suffix,
+  onChange,
+}: RangeFieldProps): ReactElement {
+  return (
+    <div className="space-y-1.5">
+      <div className="flex items-baseline justify-between text-sm">
+        <label htmlFor={id} className="font-medium">
+          {label}
+        </label>
+        <span className="tabular-nums text-muted-foreground">
+          {String(Math.round(value))}
+          {suffix}
+        </span>
+      </div>
+      <input
+        id={id}
+        type="range"
+        min={min}
+        max={max}
+        step={1}
+        value={Math.round(value)}
+        className="w-full accent-primary"
+        onChange={(event) => {
+          onChange(Number(event.currentTarget.value));
+        }}
+      />
+    </div>
+  );
+}
+
+interface StepProps {
+  number: string;
+  title: string;
+  children: ReactNode;
+}
+
+function Step({ number, title, children }: StepProps): ReactElement {
+  return (
+    <section className="border-t border-border py-6 first:border-t-0 first:pt-0">
+      <h2 className="flex items-baseline gap-3 font-display text-lg">
+        <span className="font-sans text-xs font-semibold tracking-widest text-primary">
+          {number}
+        </span>
+        {title}
+      </h2>
+      <div className="mt-4 space-y-4">{children}</div>
+    </section>
+  );
+}
+
+export function StampEditor(): ReactElement {
+  const [pdf, setPdf] = useState<LoadedPdf | null>(null);
+  const [page, setPage] = useState(1);
+  const [stampImage, setStampImage] = useState<StampImage | null>(null);
+  const [stamps, setStamps] = useState<Array<Stamp>>([]);
+  const [selectedId, setSelectedId] = useState<number | null>(null);
+  const [pageReady, setPageReady] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [dragOver, setDragOver] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const pdfInput = useRef<HTMLInputElement>(null);
+  const stampInput = useRef<HTMLInputElement>(null);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const pageRef = useRef<HTMLDivElement>(null);
+  const nextId = useRef(1);
+
+  const pdfDocument = pdf === null ? null : pdf.document;
+  const pageCount = pdfDocument === null ? 0 : pdfDocument.numPages;
+  const pageStamps = stamps.filter((stamp) => stamp.page === page);
+  const selected = pageStamps.find((stamp) => stamp.id === selectedId) ?? null;
+
+  useEffect(() => {
+    let cancelled = false;
+    async function draw(source: PDFDocumentProxy): Promise<void> {
+      const offscreen = document.createElement("canvas");
+      try {
+        await renderPdfPage(source, page, offscreen);
+      } catch {
+        if (!cancelled) {
+          setError("Не получилось показать эту страницу. Попробуйте другой файл.");
+        }
+        return;
+      }
+      const target = canvasRef.current;
+      if (cancelled || target === null) {
+        return;
+      }
+      target.width = offscreen.width;
+      target.height = offscreen.height;
+      const context = target.getContext("2d");
+      if (context !== null) {
+        context.drawImage(offscreen, 0, 0);
+      }
+      setPageReady(true);
+    }
+    if (pdfDocument !== null) {
+      void draw(pdfDocument);
+    }
+    return (): void => {
+      cancelled = true;
+    };
+  }, [pdfDocument, page]);
+
+  function addStamp(targetPage: number): void {
+    const stamp = createStamp(nextId.current, targetPage);
+    nextId.current += 1;
+    setStamps((current) => [...current, stamp]);
+    setSelectedId(stamp.id);
+  }
+
+  async function loadPdf(file: File): Promise<void> {
+    if (!isPdf(file)) {
+      setError("Заявка должна быть в формате PDF.");
+      return;
+    }
+    setError(null);
+    setBusy(true);
+    try {
+      const loaded = await openPdf(file);
+      setPageReady(false);
+      setPdf({ document: loaded, name: file.name });
+      setPage(1);
+      setStamps([]);
+      setSelectedId(null);
+      if (stampImage !== null) {
+        addStamp(1);
+      }
+    } catch {
+      setError(
+        "Не получилось открыть этот PDF. Проверьте, что файл не повреждён и не защищён паролем.",
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function loadStamp(file: File): Promise<void> {
+    if (!isPng(file)) {
+      setError("Печать должна быть в формате PNG.");
+      return;
+    }
+    setError(null);
+    const url = URL.createObjectURL(file);
+    try {
+      const element = await loadImage(url);
+      if (stampImage !== null) {
+        URL.revokeObjectURL(stampImage.url);
+      }
+      setStampImage({ element, url, name: file.name });
+      if (stamps.length === 0) {
+        addStamp(page);
+      }
+    } catch {
+      URL.revokeObjectURL(url);
+      setError("Не получилось открыть картинку с печатью.");
+    }
+  }
+
+  function handlePdfInput(event: ChangeEvent<HTMLInputElement>): void {
+    const file = event.currentTarget.files?.item(0) ?? null;
+    event.currentTarget.value = "";
+    if (file !== null) {
+      void loadPdf(file);
+    }
+  }
+
+  function handleStampInput(event: ChangeEvent<HTMLInputElement>): void {
+    const file = event.currentTarget.files?.item(0) ?? null;
+    event.currentTarget.value = "";
+    if (file !== null) {
+      void loadStamp(file);
+    }
+  }
+
+  function handleDrop(event: DragEvent<HTMLDivElement>): void {
+    event.preventDefault();
+    setDragOver(false);
+    const file = event.dataTransfer.files.item(0);
+    if (file === null) {
+      return;
+    }
+    if (isPng(file)) {
+      void loadStamp(file);
+      return;
+    }
+    void loadPdf(file);
+  }
+
+  function updateStamp(id: number, patch: Partial<Stamp>): void {
+    setStamps((current) =>
+      current.map((stamp) => (stamp.id === id ? { ...stamp, ...patch } : stamp)),
+    );
+  }
+
+  function removeStamp(id: number): void {
+    setStamps((current) => current.filter((stamp) => stamp.id !== id));
+    setSelectedId(null);
+  }
+
+  function goToPage(target: number): void {
+    setPage(target);
+    setSelectedId(null);
+  }
+
+  async function composePage(source: LoadedPdf, pageNumber: number): Promise<Blob> {
+    const canvas = document.createElement("canvas");
+    await renderPdfPage(source.document, pageNumber, canvas);
+    const context = canvas.getContext("2d");
+    if (context !== null && stampImage !== null) {
+      const image = stampImage.element;
+      const ratio = image.naturalHeight / image.naturalWidth;
+      for (const stamp of stamps.filter((item) => item.page === pageNumber)) {
+        const box = stampBoxOnPage(stamp, canvas.width, canvas.height, ratio);
+        context.save();
+        context.translate(box.centerX, box.centerY);
+        context.rotate((stamp.rotation * Math.PI) / 180);
+        context.globalAlpha = stamp.opacity;
+        context.drawImage(image, -box.width / 2, -box.height / 2, box.width, box.height);
+        context.restore();
+      }
+    }
+    return canvasToPng(canvas);
+  }
+
+  async function saveFrom(
+    source: LoadedPdf,
+    pageNumbers: Array<number>,
+    index: number,
+  ): Promise<void> {
+    const pageNumber = pageNumbers[index];
+    if (pageNumber === undefined) {
+      return;
+    }
+    const blob = await composePage(source, pageNumber);
+    downloadBlob(blob, exportFileName(source.name, pageNumber, pageCount));
+    // One page at a time: drawing every page at once could run a long document out of memory.
+    await saveFrom(source, pageNumbers, index + 1);
+  }
+
+  async function savePages(pageNumbers: Array<number>): Promise<void> {
+    if (pdf === null) {
+      return;
+    }
+    setError(null);
+    setBusy(true);
+    try {
+      await saveFrom(pdf, pageNumbers, 0);
+    } catch {
+      setError("Не получилось сохранить PNG. Попробуйте ещё раз.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const allPages = Array.from({ length: pageCount }, (_, index) => index + 1);
+
+  return (
+    <div className="grid gap-8 lg:grid-cols-[20rem_minmax(0,1fr)] lg:gap-10">
+      <input
+        ref={pdfInput}
+        type="file"
+        accept="application/pdf,.pdf"
+        aria-label="Файл заявки в формате PDF"
+        className="sr-only"
+        onChange={handlePdfInput}
+      />
+      <input
+        ref={stampInput}
+        type="file"
+        accept="image/png,.png"
+        aria-label="Файл печати в формате PNG"
+        className="sr-only"
+        onChange={handleStampInput}
+      />
+
+      <aside className="lg:sticky lg:top-8 lg:self-start">
+        <Step number="01" title="Заявка">
+          <Button
+            variant={pdf === null ? "default" : "outline"}
+            className="w-full"
+            disabled={busy}
+            onClick={() => {
+              pdfInput.current?.click();
+            }}
+          >
+            <FileUp aria-hidden="true" />
+            {pdf === null ? "Загрузить PDF" : "Заменить PDF"}
+          </Button>
+          {pdf === null ? (
+            <p className="text-sm text-muted-foreground">
+              Файл остаётся на вашем устройстве и никуда не отправляется.
+            </p>
+          ) : (
+            <p className="truncate text-sm text-muted-foreground" title={pdf.name}>
+              {pdf.name}
+            </p>
+          )}
+        </Step>
+
+        <Step number="02" title="Печать">
+          <Button
+            variant={stampImage === null && pdf !== null ? "default" : "outline"}
+            className="w-full"
+            onClick={() => {
+              stampInput.current?.click();
+            }}
+          >
+            <StampIcon aria-hidden="true" />
+            {stampImage === null ? "Загрузить печать PNG" : "Заменить печать"}
+          </Button>
+          {stampImage === null ? (
+            <p className="text-sm text-muted-foreground">
+              Лучше всего подходит PNG с прозрачным фоном.
+            </p>
+          ) : (
+            <div className="flex items-center gap-3">
+              <img
+                src={stampImage.url}
+                alt=""
+                className="h-12 w-12 shrink-0 rounded-md border border-border bg-card object-contain p-1"
+              />
+              <p className="min-w-0 truncate text-sm text-muted-foreground" title={stampImage.name}>
+                {stampImage.name}
+              </p>
+            </div>
+          )}
+          {stampImage !== null && pdf !== null ? (
+            <Button
+              variant="ghost"
+              size="sm"
+              className="-ml-2"
+              onClick={() => {
+                addStamp(page);
+              }}
+            >
+              <Plus aria-hidden="true" />
+              Поставить ещё одну
+            </Button>
+          ) : null}
+          {selected === null ? null : (
+            <div className="space-y-4 rounded-lg border border-border bg-card p-4">
+              <RangeField
+                id="stamp-size"
+                label="Размер"
+                value={selected.width * 100}
+                min={5}
+                max={100}
+                suffix="%"
+                onChange={(value) => {
+                  updateStamp(selected.id, { width: value / 100 });
+                }}
+              />
+              <RangeField
+                id="stamp-rotation"
+                label="Поворот"
+                value={selected.rotation}
+                min={-180}
+                max={180}
+                suffix="°"
+                onChange={(value) => {
+                  updateStamp(selected.id, { rotation: value });
+                }}
+              />
+              <RangeField
+                id="stamp-opacity"
+                label="Непрозрачность"
+                value={selected.opacity * 100}
+                min={20}
+                max={100}
+                suffix="%"
+                onChange={(value) => {
+                  updateStamp(selected.id, { opacity: value / 100 });
+                }}
+              />
+              <Button
+                variant="ghost"
+                size="sm"
+                className="-ml-2 text-destructive hover:text-destructive"
+                onClick={() => {
+                  removeStamp(selected.id);
+                }}
+              >
+                <Trash2 aria-hidden="true" />
+                Убрать печать
+              </Button>
+            </div>
+          )}
+        </Step>
+
+        <Step number="03" title="Готовый документ">
+          <Button
+            className="w-full"
+            disabled={pdf === null || busy || !pageReady}
+            onClick={() => {
+              void savePages([page]);
+            }}
+          >
+            <Download aria-hidden="true" />
+            Сохранить PNG
+          </Button>
+          {pageCount > 1 ? (
+            <Button
+              variant="outline"
+              className="w-full"
+              disabled={busy || !pageReady}
+              onClick={() => {
+                void savePages(allPages);
+              }}
+            >
+              Сохранить все страницы ({String(pageCount)})
+            </Button>
+          ) : null}
+          {error === null ? null : (
+            <p role="alert" className="text-sm text-destructive">
+              {error}
+            </p>
+          )}
+        </Step>
+      </aside>
+
+      <div
+        className={`desk min-h-[28rem] rounded-xl border p-4 transition-colors sm:p-8 ${
+          dragOver ? "border-primary" : "border-border"
+        }`}
+        onDragOver={(event) => {
+          event.preventDefault();
+          setDragOver(true);
+        }}
+        onDragLeave={() => {
+          setDragOver(false);
+        }}
+        onDrop={handleDrop}
+      >
+        {pdf === null ? (
+          <button
+            type="button"
+            className="flex h-full min-h-[24rem] w-full flex-col items-center justify-center gap-3 rounded-lg border-2 border-dashed border-foreground/20 p-8 text-center transition-colors hover:border-primary hover:text-primary focus-visible:border-primary focus-visible:outline-hidden"
+            onClick={() => {
+              pdfInput.current?.click();
+            }}
+          >
+            <FileUp aria-hidden="true" className="h-8 w-8" />
+            <span className="font-display text-xl">
+              {busy ? "Открываю документ…" : "Перетащите сюда заявку в PDF"}
+            </span>
+            <span className="text-sm text-muted-foreground">или нажмите, чтобы выбрать файл</span>
+          </button>
+        ) : (
+          <div className="mx-auto max-w-3xl">
+            {pageCount > 1 ? (
+              <div className="mb-4 flex items-center justify-center gap-3 text-sm">
+                <Button
+                  variant="outline"
+                  size="icon"
+                  aria-label="Предыдущая страница"
+                  disabled={page <= 1}
+                  onClick={() => {
+                    goToPage(page - 1);
+                  }}
+                >
+                  <ChevronLeft aria-hidden="true" />
+                </Button>
+                <span className="tabular-nums">
+                  Страница {String(page)} из {String(pageCount)}
+                </span>
+                <Button
+                  variant="outline"
+                  size="icon"
+                  aria-label="Следующая страница"
+                  disabled={page >= pageCount}
+                  onClick={() => {
+                    goToPage(page + 1);
+                  }}
+                >
+                  <ChevronRight aria-hidden="true" />
+                </Button>
+              </div>
+            ) : null}
+            <div ref={pageRef} className="paper relative overflow-hidden bg-white">
+              <canvas
+                ref={canvasRef}
+                role="img"
+                aria-label={`Страница ${String(page)} заявки`}
+                className={`block h-auto w-full ${pageReady ? "" : "opacity-0"}`}
+                onPointerDown={() => {
+                  setSelectedId(null);
+                }}
+              />
+              {stampImage !== null && pageReady
+                ? pageStamps.map((stamp, index) => (
+                    <PlacedStamp
+                      key={stamp.id}
+                      stamp={stamp}
+                      label={`Печать ${String(index + 1)}`}
+                      imageUrl={stampImage.url}
+                      aspect={stampImage.element.naturalWidth / stampImage.element.naturalHeight}
+                      selected={stamp.id === selectedId}
+                      pageRef={pageRef}
+                      onSelect={() => {
+                        setSelectedId(stamp.id);
+                      }}
+                      onChange={(patch) => {
+                        updateStamp(stamp.id, patch);
+                      }}
+                      onRemove={() => {
+                        removeStamp(stamp.id);
+                      }}
+                    />
+                  ))
+                : null}
+            </div>
+            <p className="mt-4 text-center text-sm text-muted-foreground">
+              {stampImage === null
+                ? "Теперь загрузите печать — она появится на странице."
+                : "Перетащите печать на нужное место. Потяните за синий кружок, чтобы изменить размер."}
+            </p>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
