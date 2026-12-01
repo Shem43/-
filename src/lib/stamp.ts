@@ -69,3 +69,10 @@ export function jpegFileName(pdfName: string, page: number, pageCount: number): 
 export function stampedPdfFileName(pdfName: string): string {
   return `${baseName(pdfName)}-с-печатью.pdf`;
 }
+
+// Pages that will be saved with at least one stamp, in reading order.
+export function pagesWithStamps(stamps: Array<Stamp>): Array<number> {
+  const pages = [...new Set(stamps.map((stamp) => stamp.page))];
+  pages.sort((a, b) => a - b);
+  return pages;
+}

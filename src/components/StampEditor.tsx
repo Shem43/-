@@ -14,7 +14,13 @@ import { Button } from "@/components/ui/button";
 import { openPdf, renderPdfPage } from "@/lib/pdf-render";
 import { buildPdfFromImages } from "@/lib/pdf-export";
 import type { PageImage } from "@/lib/pdf-export";
-import { createStamp, jpegFileName, stampBoxOnPage, stampedPdfFileName } from "@/lib/stamp";
+import {
+  createStamp,
+  jpegFileName,
+  pagesWithStamps,
+  stampBoxOnPage,
+  stampedPdfFileName,
+} from "@/lib/stamp";
 import type { SaveFormat, Stamp } from "@/lib/stamp";
 
 interface StampImage {
@@ -184,6 +190,7 @@ export function StampEditor(): ReactElement {
   const pdfDocument = pdf === null ? null : pdf.document;
   const pageCount = pdfDocument === null ? 0 : pdfDocument.numPages;
   const pageStamps = stamps.filter((stamp) => stamp.page === page);
+  const stampedPages = pagesWithStamps(stamps);
   const allPages = Array.from({ length: pageCount }, (_, index) => index + 1);
   const selected = pageStamps.find((stamp) => stamp.id === selectedId) ?? null;
 
@@ -243,9 +250,6 @@ export function StampEditor(): ReactElement {
       setPage(1);
       setStamps([]);
       setSelectedId(null);
-      if (stampImage !== null) {
-        addStamp(1);
-      }
     } catch {
       setError(
         "Не получилось открыть этот PDF. Проверьте, что файл не повреждён и не защищён паролем.",
@@ -268,9 +272,6 @@ export function StampEditor(): ReactElement {
         URL.revokeObjectURL(stampImage.url);
       }
       setStampImage({ element, url, name: file.name });
-      if (stamps.length === 0) {
-        addStamp(page);
-      }
     } catch {
       URL.revokeObjectURL(url);
       setError("Не получилось открыть картинку с печатью.");
@@ -479,6 +480,38 @@ export function StampEditor(): ReactElement {
                   ? `Печать появится на открытой странице (${String(page)} из ${String(pageCount)}). Можно ставить сколько угодно раз.`
                   : "Можно ставить сколько угодно раз."}
               </p>
+            </div>
+          ) : null}
+          {pageCount > 1 && stampedPages.length > 0 ? (
+            <div className="space-y-2 text-sm">
+              <p className="font-medium">Печати стоят на страницах:</p>
+              <div className="flex flex-wrap items-center gap-2">
+                {stampedPages.map((stampedPage) => (
+                  <Button
+                    key={stampedPage}
+                    variant={stampedPage === page ? "secondary" : "outline"}
+                    size="sm"
+                    aria-label={`Перейти к странице ${String(stampedPage)} с печатью`}
+                    onClick={() => {
+                      goToPage(stampedPage);
+                    }}
+                  >
+                    {String(stampedPage)}
+                  </Button>
+                ))}
+              </div>
+              <Button
+                variant="ghost"
+                size="sm"
+                className="-ml-2 text-destructive hover:text-destructive"
+                onClick={() => {
+                  setStamps([]);
+                  setSelectedId(null);
+                }}
+              >
+                <Trash2 aria-hidden="true" />
+                Убрать все печати
+              </Button>
             </div>
           ) : null}
           {selected === null ? null : (
@@ -696,8 +729,10 @@ export function StampEditor(): ReactElement {
             </div>
             <p className="mt-4 text-center text-sm text-muted-foreground">
               {stampImage === null
-                ? "Теперь загрузите печать — она появится на странице."
-                : "Перетащите печать на нужное место. Потяните за синий кружок, чтобы изменить размер."}
+                ? "Теперь загрузите печать."
+                : pageStamps.length === 0
+                  ? "На этой странице печати нет. Нажмите «Проставить печать», чтобы поставить её сюда."
+                  : "Перетащите печать на нужное место. Потяните за синий кружок, чтобы изменить размер."}
             </p>
           </div>
         )}

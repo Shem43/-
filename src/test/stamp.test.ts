@@ -3,6 +3,7 @@ import {
   clampStampWidth,
   createStamp,
   jpegFileName,
+  pagesWithStamps,
   stampBoxOnPage,
   stampedPdfFileName,
 } from "@/lib/stamp";
@@ -35,5 +36,14 @@ describe("saved file name", () => {
 
   it("saves the stamped PDF under a different name than the upload", () => {
     expect(stampedPdfFileName("Заявка 12.pdf")).toBe("Заявка 12-с-печатью.pdf");
+  });
+});
+
+describe("stamped pages", () => {
+  it("lists only the pages a stamp was placed on", () => {
+    expect(pagesWithStamps([])).toEqual([]);
+    expect(pagesWithStamps([createStamp(1, 5), createStamp(2, 1), createStamp(3, 5)])).toEqual([
+      1, 5,
+    ]);
   });
 });
